@@ -197,7 +197,8 @@ def api_obj1():
     ds_id, ds_entry = get_dataset(body.get("dataset_id"))
     grover_qubits = int(body.get("grover_qubits", 4))
     shor_N = int(body.get("shor_N", 15))
-    noise_p = float(body.get("noise_p", 0.001))
+    raw_noise = body.get("noise_p", "auto")
+    noise_p = "auto" if (raw_noise is None or str(raw_noise).lower() == "auto") else float(raw_noise)
     q_budget = int(body.get("q_budget", 4096))
     res = run_objective1_simulation(
         grover_qubits=grover_qubits, shor_N=shor_N, noise_p=noise_p, q_budget=q_budget, df=ds_entry["df"]
@@ -265,7 +266,7 @@ def api_run_all():
     qml_epochs = int(body.get("qml_epochs", 20))
     df = ds_entry["df"]
 
-    res1 = run_objective1_simulation(q_budget=q_budget, df=df)
+    res1 = run_objective1_simulation(noise_p=body.get("noise_p", "auto"), q_budget=q_budget, df=df)
     res2 = run_objective2_simulation(df, episodes=episodes, qml_epochs=qml_epochs)
     res3 = run_objective3_simulation(df, q_budget=q_budget, backend_fidelity=backend_fidelity)
     res4 = run_objective4_simulation(df, q_budget=q_budget, backend_fidelity=backend_fidelity)

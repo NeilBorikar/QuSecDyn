@@ -92,6 +92,7 @@ export interface CrossDatasetComparisonResponse {
 export interface Objective1Response {
   dataset_id?: string;
   dataset_name?: string;
+  noise_source?: string;
   dataset_circuit_profile?: {
     dataset_name: string;
     mean_qubit_count: number;

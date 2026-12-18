@@ -68,10 +68,15 @@ export function App() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Interactive parameters
-  const [obj1Params, setObj1Params] = useState({
+  const [obj1Params, setObj1Params] = useState<{
+    grover_qubits: number;
+    shor_N: number;
+    noise_p: 'auto' | number;
+    q_budget: number;
+  }>({
     grover_qubits: 4,
     shor_N: 15,
-    noise_p: 0.001,
+    noise_p: 'auto',
     q_budget: 4096,
   });
   const [obj2Params, setObj2Params] = useState({ episodes: 35, qml_epochs: 20 });

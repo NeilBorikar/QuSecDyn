@@ -135,9 +135,11 @@ export function simulateClientGrover(nQubits: number, noiseP: number) {
 
 export function applyClientObj1Params(
   base: Objective1Response,
-  params: { grover_qubits: number; shor_N: number; noise_p: number; q_budget: number }
+  params: { grover_qubits: number; shor_N: number; noise_p: 'auto' | number; q_budget: number }
 ): Objective1Response {
-  const grover = simulateClientGrover(params.grover_qubits, params.noise_p);
+  const autoNoise = Math.min(0.05, Math.max(0, base.dataset_circuit_profile?.mean_noise_level ?? 0.001));
+  const effNoise = params.noise_p === 'auto' ? Number(autoNoise.toFixed(4)) : params.noise_p;
+  const grover = simulateClientGrover(params.grover_qubits, effNoise);
   const shorRow = base.shor_validation.find((r) => r.N === params.shor_N);
   const factors =
     shorRow && shorRow.sample_factors.includes('x')
@@ -145,6 +147,10 @@ export function applyClientObj1Params(
       : base.selected_shor.factors;
   return {
     ...base,
+    noise_source:
+      params.noise_p === 'auto'
+        ? `Auto (mean noise of ${base.dataset_circuit_profile?.dataset_name ?? 'active dataset'})`
+        : 'Manual override',
     q_budget: params.q_budget,
     selected_grover: grover,
     selected_shor: {
@@ -154,9 +160,9 @@ export function applyClientObj1Params(
       found_period: shorRow?.sample_period_r ?? base.selected_shor.found_period,
       factors,
       qubits: shorRow?.qubits_used ?? base.selected_shor.qubits,
-      noise_p: params.noise_p,
+      noise_p: effNoise,
       p_correct_period: Number(
-        Math.max(0.25, (shorRow?.mean_single_shot_p ?? base.selected_shor.p_correct_period) * (1 - params.noise_p * 12)).toFixed(4)
+        Math.max(0.25, (shorRow?.mean_single_shot_p ?? base.selected_shor.p_correct_period) * (1 - effNoise * 12)).toFixed(4)
       ),
     },
   };

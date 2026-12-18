@@ -60,13 +60,24 @@ ALL_HYBRID_FEATURES = FLOW_FEATURES + QCRI_FEATURES + LATENT_FEATURES
 def run_objective1_simulation(
     grover_qubits: int = 4,
     shor_N: int = 15,
-    noise_p: float = 0.001,
+    noise_p: float | str | None = "auto",
     q_budget: int = 4096,
     df: pd.DataFrame | None = None,
 ) -> dict:
     t0 = time.time()
-    g_main = grover_search(n_qubits=grover_qubits, noise_p=noise_p)
-    s_main = shor_order_finding(N=shor_N, noise_p=noise_p)
+    if noise_p is None or (isinstance(noise_p, str) and noise_p.lower() == "auto"):
+        if df is not None and len(df) > 0:
+            eff_noise_p = round(float(np.clip(df["noise_level"].mean(), 0.0, 0.05)), 4)
+            noise_source = f"Auto (mean noise of {df.attrs.get('dataset_name', 'active dataset')})"
+        else:
+            eff_noise_p = 0.001
+            noise_source = "Default (0.001)"
+    else:
+        eff_noise_p = float(np.clip(float(noise_p), 0.0, 0.08))
+        noise_source = "Manual override"
+
+    g_main = grover_search(n_qubits=grover_qubits, noise_p=eff_noise_p)
+    s_main = shor_order_finding(N=shor_N, noise_p=eff_noise_p)
 
     # Validation sweep across qubit counts & noise levels
     rng = np.random.default_rng(7)
@@ -110,7 +121,7 @@ def run_objective1_simulation(
             if math.gcd(a, N_val) != 1:
                 continue
             r_true = _classical_order(a, N_val)
-            res = shor_order_finding(N_val, a=a, noise_p=noise_p, seed=a)
+            res = shor_order_finding(N_val, a=a, noise_p=eff_noise_p, seed=a)
             tested += 1
             if res.found_period == r_true:
                 period_ok += 1
@@ -132,8 +143,9 @@ def run_objective1_simulation(
         )
 
     # Two-proportion z-test (H1: depolarising noise significantly degrades Grover success)
+    h1_noise = eff_noise_p if eff_noise_p > 0 else 0.01
     g_ideal = grover_search(6, noise_p=0.0)
-    g_noisy = grover_search(6, noise_p=0.01)
+    g_noisy = grover_search(6, noise_p=h1_noise)
     k1 = int(rng.binomial(shots, g_ideal.p_success))
     k2 = int(rng.binomial(shots, g_noisy.p_success))
     p1, p2 = k1 / shots, k2 / shots
@@ -189,6 +201,7 @@ def run_objective1_simulation(
         }
 
     return {
+        "noise_source": noise_source,
         "dataset_circuit_profile": dataset_circuit_profile,
         "selected_grover": {
             "n_qubits": g_main.n_qubits,
@@ -197,7 +210,7 @@ def run_objective1_simulation(
             "iterations": g_main.iterations,
             "gates": g_main.gates,
             "depth": g_main.depth,
-            "noise_p": g_main.noise_p,
+            "noise_p": round(float(g_main.noise_p), 4),
             "p_success": round(g_main.p_success, 4),
             "p_classical": round(g_main.p_classical, 4),
             "gaag": round(g_main.gaag, 2),
@@ -213,14 +226,14 @@ def run_objective1_simulation(
             "qubits": s_main.qubits,
             "gates": s_main.gates,
             "depth": s_main.depth,
-            "noise_p": s_main.noise_p,
+            "noise_p": round(float(s_main.noise_p), 4),
             "p_correct_period": round(s_main.p_correct_period, 4),
             "distribution": shor_dist,
         },
         "grover_validation": grover_rows,
         "shor_validation": shor_rows,
         "noise_hypothesis": {
-            "test": "Two-Proportion Z-Test (n=6, ideal vs p=0.01)",
+            "test": f"Two-Proportion Z-Test (n=6, ideal vs p={h1_noise:.4f})",
             "success_ideal": round(p1, 4),
             "success_noisy": round(p2, 4),
             "z_statistic": round(z_stat, 2),

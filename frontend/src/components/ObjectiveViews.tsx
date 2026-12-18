@@ -19,8 +19,10 @@ import {
 export const Objective1View: React.FC<{
   data: Objective1Response | null;
   loading: boolean;
-  params: { grover_qubits: number; shor_N: number; noise_p: number; q_budget: number };
-  setParams: React.Dispatch<React.SetStateAction<{ grover_qubits: number; shor_N: number; noise_p: number; q_budget: number }>>;
+  params: { grover_qubits: number; shor_N: number; noise_p: 'auto' | number; q_budget: number };
+  setParams: React.Dispatch<
+    React.SetStateAction<{ grover_qubits: number; shor_N: number; noise_p: 'auto' | number; q_budget: number }>
+  >;
   onRun: () => void;
 }> = ({ data, loading, params, setParams, onRun }) => {
   return (
@@ -70,12 +72,18 @@ export const Objective1View: React.FC<{
         <div className="field">
           <label>Depolarising Noise (p)</label>
           <select
-            value={params.noise_p}
-            onChange={(e) => setParams((p) => ({ ...p, noise_p: Number(e.target.value) }))}
+            value={params.noise_p === 'auto' ? 'auto' : String(params.noise_p)}
+            onChange={(e) =>
+              setParams((p) => ({
+                ...p,
+                noise_p: e.target.value === 'auto' ? 'auto' : Number(e.target.value),
+              }))
+            }
           >
-            <option value={0}>0.000 (Ideal)</option>
-            <option value={0.001}>0.001 (NISQ Low)</option>
-            <option value={0.01}>0.010 (NISQ Moderate)</option>
+            <option value="auto">Auto (from active dataset noise)</option>
+            <option value="0">0.000 (Ideal Manual)</option>
+            <option value="0.001">0.001 (NISQ Low Manual)</option>
+            <option value="0.01">0.010 (NISQ Moderate Manual)</option>
           </select>
         </div>
         <div className="field">
@@ -114,7 +122,8 @@ export const Objective1View: React.FC<{
               <div className="kpi-label">Grover P(Success)</div>
               <div className="kpi-value">{(data.selected_grover.p_success * 100).toFixed(2)}%</div>
               <div className="kpi-sub">
-                n={data.selected_grover.n_qubits} qubits · k*={data.selected_grover.iterations} iters · GAAG={data.selected_grover.gaag}×
+                n={data.selected_grover.n_qubits} qubits · p={data.selected_grover.noise_p.toFixed(4)} · GAAG={data.selected_grover.gaag}×
+                {data.noise_source ? ` · ${data.noise_source}` : ''}
               </div>
             </div>
             <div className="kpi-card">
@@ -137,7 +146,7 @@ export const Objective1View: React.FC<{
               <div className="kpi-label">Noise Impact Test (H1)</div>
               <div className="kpi-value">z = {data.noise_hypothesis.z_statistic}</div>
               <div className="kpi-sub">
-                Ideal {(data.noise_hypothesis.success_ideal * 100).toFixed(1)}% → Noisy {(data.noise_hypothesis.success_noisy * 100).toFixed(1)}% (p&lt;0.001)
+                {data.noise_hypothesis.test}: {(data.noise_hypothesis.success_ideal * 100).toFixed(1)}% → {(data.noise_hypothesis.success_noisy * 100).toFixed(1)}%
               </div>
             </div>
           </div>
@@ -166,9 +175,12 @@ export const Objective1View: React.FC<{
           <div className="grid-2">
             <div className="card">
               <div className="card-header">
-                <h4 className="card-title">
-                  <Cpu size={18} color="#006994" /> Paper 2 Benchmark: Shor vs. Grover Implementation (Table I)
-                </h4>
+                <div>
+                  <h4 className="card-title">
+                    <Cpu size={18} color="#006994" /> Paper 2 Benchmark: Shor vs. Grover Implementation (Table I)
+                  </h4>
+                  <p className="card-desc">Static published reference values from Conference Paper 2 (same across datasets).</p>
+                </div>
               </div>
               <div className="table-wrap">
                 <table>

@@ -124,7 +124,7 @@ export async function runObjective1(params: {
   dataset_id: string;
   grover_qubits: number;
   shor_N: number;
-  noise_p: number;
+  noise_p: 'auto' | number;
   q_budget: number;
 }): Promise<Objective1Response> {
   try {
@@ -196,7 +196,7 @@ export async function runAllObjectives(params: {
         dataset_id: params.dataset_id,
         grover_qubits: 4,
         shor_N: 15,
-        noise_p: 0.001,
+        noise_p: 'auto',
         q_budget: params.q_budget,
       }),
       runObjective2({ dataset_id: params.dataset_id, episodes: params.episodes, qml_epochs: params.qml_epochs }),
