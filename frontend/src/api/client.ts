@@ -18,7 +18,12 @@ import {
   type ClientParsedDataset,
 } from '../utils/clientQuantum';
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '/api';
+const RAW_API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.trim().replace(/\/$/, '');
+const API_BASE = RAW_API_BASE
+  ? RAW_API_BASE.endsWith('/api')
+    ? RAW_API_BASE
+    : `${RAW_API_BASE}/api`
+  : '/api';
 
 export type BackendMode = 'live' | 'snapshot';
 let currentMode: BackendMode = 'live';

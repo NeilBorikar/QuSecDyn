@@ -30,8 +30,17 @@ For frontend hot-reload during development:
 - Terminal 1: `python -m backend.app`
 - Terminal 2: `cd frontend && npm run dev` (opens `http://localhost:5173` proxying `/api` to `127.0.0.1:5050`).
 
-## Vercel Deployment + Optional External Backend
+## Vercel Deployment + Live Python Backend (Render)
 
-- Importing this repository directly into **Vercel** uses the root `vercel.json` to install and build `frontend/` into `frontend/dist`.
-- Because full Python ML dependencies (`numpy`, `scipy`, `scikit-learn`, `pandas`) exceed Vercel's 250 MB serverless bundle limit, when `VITE_API_BASE_URL` is not configured the Vercel frontend automatically uses pre-verified simulation snapshots generated from `backend/app.py` plus client-side interactive QCRI/quantum calculations, and clearly displays **Snapshot / Client Quantum Mode**.
-- To connect a live Python backend in production, deploy the minimal backend (e.g., Render/Railway with `gunicorn backend.app:app`) and set `VITE_API_BASE_URL=https://your-backend-url` in Vercel Environment Variables.
+- **Frontend (Vercel):** Importing this repository directly into **Vercel** uses the root `vercel.json` to install and build `frontend/` into `frontend/dist`.
+- **Backend (Render):** Full Python ML dependencies (`numpy`, `scipy`, `scikit-learn`, `pandas`) exceed Vercel's 250 MB serverless bundle limit, so deploy the Flask API as a Web Service on **Render** (using `render.yaml` or manual settings):
+  - Build Command: `pip install -r requirements.txt`
+  - Start Command: `gunicorn backend.app:app --bind 0.0.0.0:$PORT --workers 1 --timeout 300`
+  - Health Check Path: `/api/health`
+  - Env Var: `PYTHON_VERSION=3.11.8`
+- **Connect Vercel → Render:** In Vercel Project Settings → Environment Variables, set:
+  ```
+  VITE_API_BASE_URL=https://<your-render-service>.onrender.com/api
+  ```
+  (Both with and without trailing `/api` are automatically normalized by `frontend/src/api/client.ts`.)
+  Then trigger a **Redeploy** on Vercel so the new variable is baked into the Vite bundle.
