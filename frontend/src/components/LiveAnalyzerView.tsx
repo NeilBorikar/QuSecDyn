@@ -5,9 +5,10 @@ import { analyzeSingleEvent } from '../api/client';
 import { PMRSGauge } from './Charts';
 
 export const LiveAnalyzerView: React.FC<{
+  datasetId: string;
   samples: SampleEvent[];
   targets: string[];
-}> = ({ samples, targets }) => {
+}> = ({ datasetId, samples, targets }) => {
   const initial = samples[0];
   const [selectedIdx, setSelectedIdx] = useState<number>(initial ? initial.index : 0);
   const [target, setTarget] = useState<string>(initial ? initial.target : targets[0] || 'RSA_2048bit');
@@ -19,6 +20,20 @@ export const LiveAnalyzerView: React.FC<{
   const [loading, setLoading] = useState(false);
   const [result, setResult] = useState<EventAnalysisResponse | null>(null);
   const [err, setErr] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    const first = samples[0];
+    if (first) {
+      setSelectedIdx(first.index);
+      setTarget(first.target);
+      setQubitCount(first.qubit_count);
+      setGateDepth(first.gate_depth);
+      setNoiseLevel(first.noise_level);
+      setGroverIter(first.grover_iterations);
+      setShorCycles(first.shor_cycle_count);
+      setResult(null);
+    }
+  }, [datasetId, samples]);
 
   const handleSelectSample = (idx: number) => {
     setSelectedIdx(idx);
@@ -38,6 +53,7 @@ export const LiveAnalyzerView: React.FC<{
     setErr(null);
     try {
       const res = await analyzeSingleEvent({
+        dataset_id: datasetId,
         event_index: selectedIdx,
         target,
         qubit_count: qubitCount,

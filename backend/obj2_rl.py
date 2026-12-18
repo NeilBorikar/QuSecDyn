@@ -392,14 +392,20 @@ def run_objective2_simulation(
     y_prob_rl = 1.0 - probs_rl[:, 0]
     rl_binary_metrics = _binary_metrics_dict(y_bin, y_pred_rl_bin, y_prob_rl)
 
-    # Multi-class evaluation (same convention as intrusion_detection.ipynb)
-    y_pred_rl_multi = np.where(y_pred_rl_bin == 1, df["raw_attack_type"].values, "No_Attack")
-    cm_multi = confusion_matrix(y_multi, y_pred_rl_multi, labels=CLASSES)
+    # Multi-class evaluation (dynamic classes so custom/uploaded CSVs also work cleanly)
+    class_labels = sorted(pd.Series(y_multi).unique().tolist())
+    y_pred_rl_multi = np.where(
+        y_pred_rl_bin == 1,
+        np.where(df["raw_attack_type"].isin(["No_Attack", "Normal", "Benign"]), "Elevated_Risk", df["raw_attack_type"]),
+        "No_Attack",
+    )
+    all_labels = sorted(list(set(class_labels) | set(np.unique(y_pred_rl_multi).tolist())))
+    cm_multi = confusion_matrix(y_multi, y_pred_rl_multi, labels=all_labels)
     p_cls, r_cls, f_cls, sup_cls = precision_recall_fscore_support(
-        y_multi, y_pred_rl_multi, labels=CLASSES, zero_division=0
+        y_multi, y_pred_rl_multi, labels=all_labels, zero_division=0
     )
     per_class = []
-    for i, c in enumerate(CLASSES):
+    for i, c in enumerate(all_labels):
         per_class.append(
             {
                 "class_name": c,
@@ -416,7 +422,7 @@ def run_objective2_simulation(
         "f1_macro": round(float(f1_score(y_multi, y_pred_rl_multi, average="macro", zero_division=0)), 4),
         "mcc": round(float(matthews_corrcoef(y_multi, y_pred_rl_multi)), 4),
         "kappa": round(float(cohen_kappa_score(y_multi, y_pred_rl_multi)), 4),
-        "labels": CLASSES,
+        "labels": all_labels,
         "confusion_matrix": cm_multi.tolist(),
         "per_class": per_class,
     }
@@ -431,21 +437,21 @@ def run_objective2_simulation(
     prob_rl_te = 1.0 - probs_rl_te[:, 0]
 
     comparison_rows = []
-    # Classical IDS recorded in dataset itself (`detected_by_classic_IDS`)
-    classic_ids_pred = df["detected_by_classic_IDS"].values
-    classic_m = _binary_metrics_dict(y_bin, classic_ids_pred, classic_ids_pred.astype(float))
-    comparison_rows.append(
-        {
-            "model": "Legacy Classic IDS (Dataset Baseline)",
-            "family": "Classical Baseline",
-            "accuracy": classic_m["accuracy"],
-            "precision": classic_m["precision"],
-            "recall": classic_m["recall"],
-            "f1": classic_m["f1"],
-            "roc_auc": classic_m["roc_auc"],
-            "mcc": classic_m["mcc"],
-        }
-    )
+    if bool(df.get("has_classic_ids_col", pd.Series([True])).iloc[0]):
+        classic_ids_pred = df["detected_by_classic_IDS"].values
+        classic_m = _binary_metrics_dict(y_bin, classic_ids_pred, classic_ids_pred.astype(float))
+        comparison_rows.append(
+            {
+                "model": "Legacy Classic IDS (Dataset Baseline)",
+                "family": "Classical Baseline",
+                "accuracy": classic_m["accuracy"],
+                "precision": classic_m["precision"],
+                "recall": classic_m["recall"],
+                "f1": classic_m["f1"],
+                "roc_auc": classic_m["roc_auc"],
+                "mcc": classic_m["mcc"],
+            }
+        )
 
     rl_te_m = _binary_metrics_dict(y_te, pred_rl_te, prob_rl_te)
     comparison_rows.append(

@@ -1,4 +1,12 @@
-import type { EventAnalysisResponse, Objective1Response, Objective3Response } from '../types/simulation';
+import type {
+  CrossDatasetComparisonResponse,
+  DatasetMeta,
+  EventAnalysisResponse,
+  HealthResponse,
+  Objective1Response,
+  Objective3Response,
+  SampleEvent,
+} from '../types/simulation';
 
 /**
  * Exact client-side quantum & QCRI math matching backend/qcri_core.py,
@@ -262,5 +270,220 @@ export function analyzeClientEvent(
       urgency: pmrs >= 75 ? 'Immediate PQC Cutover' : pmrs >= 50 ? 'Priority Dual-Stack Migration' : 'Scheduled Audit',
       rationale,
     },
+  };
+}
+
+export interface ClientParsedDataset {
+  meta: DatasetMeta;
+  health: HealthResponse;
+  rows: Array<Record<string, string | number>>;
+}
+
+function splitCsvLine(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      inQ = !inQ;
+    } else if (ch === ',' && !inQ) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+export function parseUploadedCsvClient(fileName: string, csvText: string): ClientParsedDataset {
+  const lines = csvText
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length < 16) {
+    throw new Error('CSV must contain a header row and at least 15 data rows.');
+  }
+  const headers = splitCsvLine(lines[0]);
+  const rows: Array<Record<string, string | number>> = [];
+  for (let i = 1; i < lines.length; i++) {
+    const vals = splitCsvLine(lines[i]);
+    if (vals.length !== headers.length) continue;
+    const obj: Record<string, string | number> = {};
+    headers.forEach((h, idx) => {
+      const raw = vals[idx];
+      const num = Number(raw);
+      obj[h] = raw !== '' && !Number.isNaN(num) ? num : raw;
+    });
+    rows.push(obj);
+  }
+
+  const slug =
+    fileName
+      .toLowerCase()
+      .replace(/\.[^.]+$/, '')
+      .replace(/[^a-z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '') || 'custom_ds';
+  const id = `upload_${slug}_${Date.now().toString().slice(-4)}`;
+
+  const classCounts: Record<string, number> = {};
+  const targetSet = new Set<string>();
+  let atkCount = 0;
+  let noiseSum = 0;
+
+  const num = (r: Record<string, string | number>, k: string, fb = 0) =>
+    typeof r[k] === 'number' ? (r[k] as number) : Number(r[k]) || fb;
+
+  const step = Math.max(1, Math.floor(rows.length / 10));
+  const sampleEvents: SampleEvent[] = [];
+
+  rows.forEach((r, idx) => {
+    const target = String(r.target ?? r.asset ?? 'Network_Node');
+    targetSet.add(target);
+    const rawAtk = String(r.attack_type ?? r.attack_cat ?? r.class ?? 'Unknown');
+    const isBin =
+      r.detected_by_QML_AQDI !== undefined
+        ? Number(r.detected_by_QML_AQDI) > 0
+        : r.attack_type !== undefined
+          ? !['no_attack', 'normal', 'benign', 'none', '0'].includes(rawAtk.toLowerCase())
+          : num(r, 'noise_level', 0) > 0.03;
+    if (isBin) atkCount++;
+    const multiLbl = isBin ? rawAtk : 'No_Attack';
+    classCounts[multiLbl] = (classCounts[multiLbl] || 0) + 1;
+    noiseSum += num(r, 'noise_level', 0.02);
+
+    if (idx % step === 0 && sampleEvents.length < 10) {
+      sampleEvents.push({
+        index: idx,
+        id: String(r.id ?? `UP_${idx + 1}`),
+        target,
+        attack_label: multiLbl,
+        raw_attack_type: rawAtk,
+        binary_label: isBin ? 1 : 0,
+        qubit_count: num(r, 'qubit_count', 32),
+        gate_depth: num(r, 'gate_depth', 150),
+        measurement_error_rate: num(r, 'measurement_error_rate', 0.02),
+        noise_level: num(r, 'noise_level', 0.03),
+        cpu_time_sim_sec: num(r, 'cpu_time_sim_sec', 10),
+        dataset_payload_size_kb: num(r, 'dataset_payload_size_kb', num(r, 'dataset_payload_size', 30)),
+        grover_iterations: num(r, 'grover_iterations', 0),
+        shor_cycle_count: num(r, 'shor_cycle_count', 0),
+        model_confidence_before: num(r, 'model_confidence_before', 0.9),
+        model_confidence_after: num(r, 'model_confidence_after', 0.8),
+        success_prob: num(r, 'success_prob', 0.6),
+      });
+    }
+  });
+
+  const meta: DatasetMeta = {
+    id,
+    name: fileName,
+    description: `Browser-uploaded CSV (${rows.length.toLocaleString()} rows, ${targetSet.size} targets)`,
+    source: 'uploaded',
+    total_events: rows.length,
+    attack_events: atkCount,
+    benign_events: rows.length - atkCount,
+    attack_rate_pct: Number(((atkCount / rows.length) * 100).toFixed(1)),
+    mean_noise: Number((noiseSum / rows.length).toFixed(4)),
+    targets_count: targetSet.size,
+    class_counts: classCounts,
+  };
+
+  const health: HealthResponse = {
+    status: 'ready',
+    active_dataset_id: id,
+    dataset_name: fileName,
+    total_events: rows.length,
+    attack_events: atkCount,
+    benign_events: rows.length - atkCount,
+    class_counts: classCounts,
+    targets: Array.from(targetSet).sort(),
+    sample_events: sampleEvents,
+    cached_objectives: [],
+  };
+
+  return { meta, health, rows };
+}
+
+export function evaluateUploadedObj3Client(
+  ds: ClientParsedDataset,
+  baseObj3: Objective3Response,
+  qBudget: number,
+  fidelity: number
+): Objective3Response {
+  const grpMap = new Map<string, { alg: string; bits: number; total: number; atk: number }>();
+  ds.rows.forEach((r) => {
+    const tgt = String(r.target ?? r.asset ?? 'Network_Node');
+    const parsed = r.crypto_algorithm
+      ? { alg: String(r.crypto_algorithm).toUpperCase(), bits: Number(r.key_bits || 128) }
+      : parseCrypto(tgt);
+    const cur = grpMap.get(tgt) ?? { alg: parsed.alg, bits: parsed.bits, total: 0, atk: 0 };
+    cur.total += 1;
+    const rawAtk = String(r.attack_type ?? 'Normal');
+    const isBin =
+      r.detected_by_QML_AQDI !== undefined
+        ? Number(r.detected_by_QML_AQDI) > 0
+        : !['no_attack', 'normal', 'benign', 'none', '0'].includes(rawAtk.toLowerCase());
+    if (isBin) cur.atk += 1;
+    grpMap.set(tgt, cur);
+  });
+
+  const target_breakdown = Array.from(grpMap.entries())
+    .map(([tgt, info]) => {
+      const q = computeClientQCRI(info.alg, info.bits, qBudget, fidelity);
+      return {
+        target: tgt,
+        algorithm: info.alg,
+        key_bits: info.bits,
+        event_count: info.total,
+        attack_rate_pct: Number(((info.atk / info.total) * 100).toFixed(1)),
+        spts: q.SPTS,
+        gaag_n: q.GAAG_n,
+        qcri: q.QCRI,
+      };
+    })
+    .sort((a, b) => b.qcri - a.qcri);
+
+  return {
+    ...applyClientObj3Params(baseObj3, { q_budget: qBudget, backend_fidelity: fidelity }),
+    target_breakdown,
+  };
+}
+
+export function mergeClientUploadedCompare(
+  baseCompare: CrossDatasetComparisonResponse,
+  uploadedDatasets: ClientParsedDataset[],
+  selectedIds: string[]
+): CrossDatasetComparisonResponse {
+  const profiles = baseCompare.dataset_profiles.filter((p) => selectedIds.includes(p.dataset_id));
+  const modelRows = baseCompare.model_reaction.filter((r) => selectedIds.includes(r.dataset_id));
+  const objRows = baseCompare.objective_summary.filter((o) => selectedIds.includes(o.dataset_id));
+
+  uploadedDatasets.forEach((up) => {
+    if (!selectedIds.includes(up.meta.id)) return;
+    if (profiles.some((p) => p.dataset_id === up.meta.id)) return;
+    const meanQ =
+      up.rows.reduce((s, r) => s + (Number(r.qubit_count) || 32), 0) / Math.max(up.rows.length, 1);
+    const meanD =
+      up.rows.reduce((s, r) => s + (Number(r.gate_depth) || 150), 0) / Math.max(up.rows.length, 1);
+    profiles.push({
+      dataset_id: up.meta.id,
+      dataset_name: up.meta.name,
+      rows: up.meta.total_events,
+      attack_rate_pct: up.meta.attack_rate_pct,
+      mean_noise: up.meta.mean_noise,
+      mean_qubits: Number(meanQ.toFixed(1)),
+      mean_gate_depth: Number(meanD.toFixed(1)),
+      targets_count: up.meta.targets_count,
+    });
+  });
+
+  return {
+    dataset_profiles: profiles,
+    model_reaction: modelRows,
+    objective_summary: objRows,
+    runtime_sec: baseCompare.runtime_sec,
   };
 }

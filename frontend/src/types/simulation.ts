@@ -18,8 +18,23 @@ export interface SampleEvent {
   success_prob: number;
 }
 
+export interface DatasetMeta {
+  id: string;
+  name: string;
+  description: string;
+  source: 'built-in' | 'uploaded';
+  total_events: number;
+  attack_events: number;
+  benign_events: number;
+  attack_rate_pct: number;
+  mean_noise: number;
+  targets_count: number;
+  class_counts: Record<string, number>;
+}
+
 export interface HealthResponse {
   status: string;
+  active_dataset_id?: string;
   dataset_name: string;
   total_events: number;
   attack_events: number;
@@ -27,10 +42,64 @@ export interface HealthResponse {
   class_counts: Record<string, number>;
   targets: string[];
   sample_events: SampleEvent[];
+  datasets?: DatasetMeta[];
   cached_objectives: string[];
 }
 
+export interface DatasetProfileRow {
+  dataset_id: string;
+  dataset_name: string;
+  rows: number;
+  attack_rate_pct: number;
+  mean_noise: number;
+  mean_qubits: number;
+  mean_gate_depth: number;
+  targets_count: number;
+}
+
+export interface ModelReactionRow {
+  dataset_id: string;
+  dataset_name: string;
+  model: string;
+  family: string;
+  accuracy: number;
+  f1: number;
+  roc_auc: number;
+  mcc: number;
+}
+
+export interface ObjectiveReactionRow {
+  dataset_id: string;
+  dataset_name: string;
+  obj1_grover_p: number;
+  obj2_rl_f1: number;
+  obj2_rl_acc: number;
+  obj3_qcri_auc: number;
+  obj3_delta_f1_pp: number;
+  obj4_qfexgb_f1: number;
+  obj4_alpha: number;
+  obj4_mean_pmrs: number;
+  top_shap_feature: string;
+}
+
+export interface CrossDatasetComparisonResponse {
+  dataset_profiles: DatasetProfileRow[];
+  model_reaction: ModelReactionRow[];
+  objective_summary: ObjectiveReactionRow[];
+  runtime_sec: number;
+}
+
 export interface Objective1Response {
+  dataset_id?: string;
+  dataset_name?: string;
+  dataset_circuit_profile?: {
+    dataset_name: string;
+    mean_qubit_count: number;
+    mean_gate_depth: number;
+    mean_noise_level: number;
+    mean_measurement_error: number;
+    mean_success_prob: number;
+  } | null;
   selected_grover: {
     n_qubits: number;
     search_space: number;

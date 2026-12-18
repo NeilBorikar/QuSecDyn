@@ -99,6 +99,16 @@ export const Objective1View: React.FC<{
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+          {data.dataset_circuit_profile && (
+            <div className="callout-info" style={{ display: 'flex', flexWrap: 'wrap', gap: 16, justifyContent: 'space-between' }}>
+              <span>
+                <strong>Active Dataset Circuit Telemetry ({data.dataset_circuit_profile.dataset_name}):</strong>
+              </span>
+              <span className="mono">
+                Mean Qubits: {data.dataset_circuit_profile.mean_qubit_count} · Gate Depth: {data.dataset_circuit_profile.mean_gate_depth} · Noise: {data.dataset_circuit_profile.mean_noise_level} · Mean Success P: {data.dataset_circuit_profile.mean_success_prob}
+              </span>
+            </div>
+          )}
           <div className="grid-4">
             <div className="kpi-card">
               <div className="kpi-label">Grover P(Success)</div>

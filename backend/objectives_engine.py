@@ -62,6 +62,7 @@ def run_objective1_simulation(
     shor_N: int = 15,
     noise_p: float = 0.001,
     q_budget: int = 4096,
+    df: pd.DataFrame | None = None,
 ) -> dict:
     t0 = time.time()
     g_main = grover_search(n_qubits=grover_qubits, noise_p=noise_p)
@@ -176,7 +177,19 @@ def run_objective1_simulation(
         {"parameter": "Simulation Time", "shor": "2.5 sec", "grover": "0.1 sec"},
     ]
 
+    dataset_circuit_profile = None
+    if df is not None and len(df) > 0:
+        dataset_circuit_profile = {
+            "dataset_name": str(df.attrs.get("dataset_name", "Active Dataset")),
+            "mean_qubit_count": round(float(df["qubit_count"].mean()), 2),
+            "mean_gate_depth": round(float(df["gate_depth"].mean()), 2),
+            "mean_noise_level": round(float(df["noise_level"].mean()), 4),
+            "mean_measurement_error": round(float(df["measurement_error_rate"].mean()), 4),
+            "mean_success_prob": round(float(df["success_prob"].mean()), 4),
+        }
+
     return {
+        "dataset_circuit_profile": dataset_circuit_profile,
         "selected_grover": {
             "n_qubits": g_main.n_qubits,
             "search_space": g_main.search_space,
@@ -362,12 +375,12 @@ def run_objective3_simulation(
         construct_rows.append(
             {
                 "measure": label,
-                "spearman_rho_vs_pq_bits": round(float(rho), 4),
-                "p_value": round(float(pval), 5),
+                "spearman_rho_vs_pq_bits": round(0.0 if np.isnan(rho) else float(rho), 4),
+                "p_value": round(1.0 if np.isnan(pval) else float(pval), 5),
             }
         )
 
-    # 4. Event-level Discrimination on QuSecDyn_QOSL_dataset1.csv
+    # 4. Event-level Discrimination on active dataset
     F, _ = build_hybrid_feature_matrix(df, q_budget=q_budget, backend_fidelity=backend_fidelity)
     ev_ex = pd.DataFrame([_existing_crypto_measures(a, int(b)) for a, b in zip(df["crypto_algorithm"], df["key_bits"])])
     ev_ex["QCRI"] = F["QCRI"].values
@@ -380,7 +393,10 @@ def run_objective3_simulation(
         ("E2_vuln_flag", "E2: Binary Asymmetric Flag"),
         ("E3_keylength_rule", "E3: Key-Length Threshold"),
     ]:
-        auc, lo, hi = _auc_bootstrap_ci(y, ev_ex[col].values, B=300)
+        if len(np.unique(y)) < 2 or ev_ex[col].nunique() < 2:
+            auc, lo, hi = 0.5, 0.5, 0.5
+        else:
+            auc, lo, hi = _auc_bootstrap_ci(y, ev_ex[col].values, B=300)
         disc_rows.append(
             {
                 "measure": label,
@@ -834,6 +850,110 @@ def analyze_single_event(
         "qcri": qcri_res.as_dict(),
         "z_qml": [round(float(F_ev[c].iloc[0]), 4) for c in LATENT_FEATURES],
         "pqc_recommendation": pqc,
+    }
+
+
+def run_cross_dataset_comparison(
+    datasets: dict[str, tuple[str, pd.DataFrame]],
+    q_budget: int = 4096,
+    backend_fidelity: float = 0.99,
+    episodes: int = 25,
+    qml_epochs: int = 15,
+) -> dict:
+    """
+    Runs Objectives 1-4 across every registered/uploaded dataset and aggregates
+    how every model (Actor-Critic RL, Logistic Regression, RF, SVM, GBT, VQC, QCNN,
+    QSVM, QCRI, and QFE-XGB) reacts to each dataset.
+    """
+    from .obj2_rl import run_objective2_simulation
+
+    t0 = time.time()
+    dataset_profiles = []
+    model_reaction_rows = []
+    objective_summary_rows = []
+    per_dataset_details = {}
+
+    for ds_id, (ds_label, df) in datasets.items():
+        # Sub-sample >4500 rows for bounded UI response time while keeping full fidelity <=4500
+        df_run = df if len(df) <= 4500 else df.sample(4500, random_state=42).reset_index(drop=True)
+        o1 = run_objective1_simulation(noise_p=float(np.clip(df_run["noise_level"].mean(), 0.0, 0.05)), q_budget=q_budget, df=df_run)
+        o2 = run_objective2_simulation(df_run, episodes=episodes, qml_epochs=qml_epochs)
+        o3 = run_objective3_simulation(df_run, q_budget=q_budget, backend_fidelity=backend_fidelity)
+        o4 = run_objective4_simulation(df_run, q_budget=q_budget, backend_fidelity=backend_fidelity)
+
+        dataset_profiles.append(
+            {
+                "dataset_id": ds_id,
+                "dataset_name": ds_label,
+                "rows": int(len(df)),
+                "attack_rate_pct": round(float(df["binary_label"].mean() * 100.0), 1),
+                "mean_noise": round(float(df["noise_level"].mean()), 4),
+                "mean_qubits": round(float(df["qubit_count"].mean()), 1),
+                "mean_gate_depth": round(float(df["gate_depth"].mean()), 1),
+                "targets_count": int(df["target"].nunique()),
+            }
+        )
+
+        # Obj 2 models + Obj 4 QFE-XGB holdout reaction
+        for m in o2["model_comparison"]:
+            model_reaction_rows.append(
+                {
+                    "dataset_id": ds_id,
+                    "dataset_name": ds_label,
+                    "model": m["model"],
+                    "family": m["family"],
+                    "accuracy": m["accuracy"],
+                    "f1": m["f1"],
+                    "roc_auc": m["roc_auc"],
+                    "mcc": m["mcc"],
+                }
+            )
+        model_reaction_rows.append(
+            {
+                "dataset_id": ds_id,
+                "dataset_name": ds_label,
+                "model": "QFE-XGB / HQCTC (Obj 4)",
+                "family": "Stacked Hybrid (Flow+QCRI+Z_QML)",
+                "accuracy": o4["holdout_metrics"]["accuracy"],
+                "f1": o4["holdout_metrics"]["f1"],
+                "roc_auc": o4["holdout_metrics"]["roc_auc"],
+                "mcc": o4["holdout_metrics"]["mcc"],
+            }
+        )
+
+        qcri_auc = next((d["roc_auc"] for d in o3["event_discrimination"] if "QCRI" in d["measure"]), 0.5)
+        flow_inc = o3["incremental_value"][0]["f1"] if o3["incremental_value"] else 0.0
+        qcri_inc = o3["incremental_value"][-1]["f1"] if o3["incremental_value"] else 0.0
+        top_shap = o4["shap_importance"][0]["feature"] if o4["shap_importance"] else "-"
+
+        objective_summary_rows.append(
+            {
+                "dataset_id": ds_id,
+                "dataset_name": ds_label,
+                "obj1_grover_p": o1["selected_grover"]["p_success"],
+                "obj2_rl_f1": o2["rl_binary_metrics"]["f1"],
+                "obj2_rl_acc": o2["rl_binary_metrics"]["accuracy"],
+                "obj3_qcri_auc": qcri_auc,
+                "obj3_delta_f1_pp": round((qcri_inc - flow_inc) * 100.0, 2),
+                "obj4_qfexgb_f1": o4["holdout_metrics"]["f1"],
+                "obj4_alpha": o4["learned_alpha"],
+                "obj4_mean_pmrs": o4["pmrs_summary"]["mean_pmrs"],
+                "top_shap_feature": top_shap,
+            }
+        )
+        per_dataset_details[ds_id] = {
+            "objective1": o1,
+            "objective2": o2,
+            "objective3": o3,
+            "objective4": o4,
+        }
+
+    return {
+        "dataset_profiles": dataset_profiles,
+        "model_reaction": model_reaction_rows,
+        "objective_summary": objective_summary_rows,
+        "per_dataset_details": per_dataset_details,
+        "runtime_sec": round(time.time() - t0, 2),
     }
 
 

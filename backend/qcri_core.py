@@ -55,30 +55,248 @@ def parse_target_crypto(target: str) -> tuple[str, int]:
     return "AIMODEL", 256
 
 
-def load_qusecdyn_dataset(csv_path: str) -> pd.DataFrame:
-    df = pd.read_csv(csv_path)
-    df.columns = [c.strip() for c in df.columns]
+def normalize_dataframe_schema(df_raw: pd.DataFrame, dataset_name: str = "uploaded.csv") -> pd.DataFrame:
+    """
+    Flexible schema adapter supporting:
+      1) QuSecDyn_QOSL_dataset1.csv (binary = detected_by_QML_AQDI, multi = attack_type)
+      2) Hospital / QCRISP telemetry CSVs (crypto_algorithm, key_bits, asset, attack_type)
+      3) Custom / general network IDS CSVs (auto-detects numeric features & binary/multi labels)
+    """
+    df = df_raw.copy()
+    df.columns = [str(c).strip() for c in df.columns]
+
+    # Tolerate variant column spellings from paper/notebooks
+    rename_map: dict[str, str] = {}
+    for c in df.columns:
+        lc = c.lower()
+        if lc == "dataset_payload_size" and "dataset_payload_size_kb" not in df.columns:
+            rename_map[c] = "dataset_payload_size_kb"
+        elif lc.startswith("measurement_error") and "measurement_error_rate" not in df.columns:
+            rename_map[c] = "measurement_error_rate"
+        elif lc.startswith("model_confidence_b") and "model_confidence_before" not in df.columns:
+            rename_map[c] = "model_confidence_before"
+        elif lc.startswith("model_confidence_a") and "model_confidence_after" not in df.columns:
+            rename_map[c] = "model_confidence_after"
+    if rename_map:
+        df = df.rename(columns=rename_map)
+
+    # Map missing FLOW_FEATURES from available numeric columns so custom CSVs work seamlessly
+    missing_flow = [c for c in FLOW_FEATURES if c not in df.columns]
+    if missing_flow:
+        numeric_candidates = [
+            c
+            for c in df.select_dtypes(include=[np.number]).columns
+            if c not in {"id", "binary_label", "detected_by_QML_AQDI", "detected_by_classic_IDS", "key_bits"}
+        ]
+        avail_idx = 0
+        for col in missing_flow:
+            if len(missing_flow) >= 6 and avail_idx < len(numeric_candidates):
+                df[col] = pd.to_numeric(df[numeric_candidates[avail_idx]], errors="coerce").fillna(0.0)
+                avail_idx += 1
+            else:
+                df[col] = 0.0
+
     for c in FLOW_FEATURES:
-        if c not in df.columns:
-            df[c] = 0.0
         df[c] = pd.to_numeric(df[c], errors="coerce").fillna(0.0)
 
-    raw_attack = df["attack_type"].fillna("No_Attack").astype(str)
-    detected_qml = pd.to_numeric(df.get("detected_by_QML_AQDI", 1), errors="coerce").fillna(1).astype(int)
-    detected_classic = pd.to_numeric(df.get("detected_by_classic_IDS", 0), errors="coerce").fillna(0).astype(int)
+    # Detect binary & multiclass labels cleanly
+    has_qml_flag = "detected_by_QML_AQDI" in df.columns
+    has_classic_flag = "detected_by_classic_IDS" in df.columns
 
-    # Consistent with intrusion_detection.ipynb:
-    # Binary label = detected_by_QML_AQDI; Multi-class uses raw attack_type when active else 'No_Attack'
+    if "attack_type" in df.columns:
+        raw_attack = df["attack_type"].fillna("No_Attack").astype(str)
+    elif "attack_cat" in df.columns:
+        raw_attack = df["attack_cat"].fillna("Normal").astype(str)
+    elif "label" in df.columns and not pd.api.types.is_numeric_dtype(df["label"]):
+        raw_attack = df["label"].fillna("Normal").astype(str)
+    elif "class" in df.columns:
+        raw_attack = df["class"].fillna("Normal").astype(str)
+    else:
+        raw_attack = pd.Series(["Unknown_Traffic"] * len(df), index=df.index)
+
+    if has_qml_flag:
+        bin_lbl = pd.to_numeric(df["detected_by_QML_AQDI"], errors="coerce").fillna(0).astype(int)
+        multi_lbl = np.where(bin_lbl == 1, raw_attack, "No_Attack")
+    elif "attack_type" in df.columns:
+        benign_tokens = {"no_attack", "normal", "benign", "none", "0"}
+        bin_lbl = (~raw_attack.str.lower().isin(benign_tokens)).astype(int)
+        multi_lbl = np.where(bin_lbl == 1, raw_attack, "No_Attack")
+    elif "label" in df.columns:
+        bin_lbl = (pd.to_numeric(df["label"], errors="coerce").fillna(0) > 0).astype(int)
+        multi_lbl = np.where(bin_lbl == 1, raw_attack, "No_Attack")
+    else:
+        # Synthesize balanced risk target from quantum risk scalar if totally unlabelled
+        bin_lbl = (df["noise_level"] > df["noise_level"].median()).astype(int)
+        multi_lbl = np.where(bin_lbl == 1, "Elevated_Risk", "No_Attack")
+
+    # Guard against single-class datasets
+    if len(np.unique(bin_lbl)) < 2 and len(df) >= 10:
+        med = df[FLOW_FEATURES[0]].median()
+        bin_lbl = (df[FLOW_FEATURES[0]] > med).astype(int)
+
     df["raw_attack_type"] = raw_attack
-    df["detected_by_QML_AQDI"] = detected_qml
-    df["detected_by_classic_IDS"] = detected_classic
-    df["binary_label"] = detected_qml
-    df["attack_label"] = np.where(detected_qml == 1, raw_attack, "No_Attack")
+    df["detected_by_QML_AQDI"] = bin_lbl.astype(int)
+    df["has_classic_ids_col"] = bool(has_classic_flag)
+    df["detected_by_classic_IDS"] = (
+        pd.to_numeric(df["detected_by_classic_IDS"], errors="coerce").fillna(0).astype(int)
+        if has_classic_flag
+        else np.zeros(len(df), dtype=int)
+    )
+    df["binary_label"] = bin_lbl.astype(int)
+    df["attack_label"] = pd.Series(multi_lbl, index=df.index).astype(str)
 
-    parsed = df["target"].astype(str).apply(parse_target_crypto)
-    df["crypto_algorithm"] = [p[0] for p in parsed]
-    df["key_bits"] = [p[1] for p in parsed]
-    df["asset"] = df["target"].astype(str)
+    # Target & Cryptographic metadata
+    if "target" not in df.columns:
+        df["target"] = df["asset"].astype(str) if "asset" in df.columns else "Network_Flow_Node"
+    df["target"] = df["target"].fillna("Network_Flow_Node").astype(str)
+    df["asset"] = df["asset"].astype(str) if "asset" in df.columns else df["target"]
+
+    if "crypto_algorithm" in df.columns and "key_bits" in df.columns:
+        df["crypto_algorithm"] = df["crypto_algorithm"].fillna("AES").astype(str).str.upper()
+        df["key_bits"] = pd.to_numeric(df["key_bits"], errors="coerce").fillna(128).astype(int)
+    else:
+        parsed = df["target"].apply(parse_target_crypto)
+        df["crypto_algorithm"] = [p[0] for p in parsed]
+        df["key_bits"] = [p[1] for p in parsed]
+
+    if "id" not in df.columns:
+        df["id"] = [f"EV_{i + 1:05d}" for i in range(len(df))]
+    df.attrs["dataset_name"] = dataset_name
+    return df
+
+
+def load_qusecdyn_dataset(csv_path: str) -> pd.DataFrame:
+    df_raw = pd.read_csv(csv_path)
+    return normalize_dataframe_schema(df_raw, dataset_name=csv_path.split("\\")[-1].split("/")[-1])
+
+
+def generate_hospital_telemetry_dataset(n: int = 2400, seed: int = 42, q_budget: int = 4096) -> pd.DataFrame:
+    """
+    Hospital / Clinical IoMT Telemetry dataset adapted from QCRISP_MedShield.ipynb
+    across 14 healthcare IT & medical-device assets.
+    """
+    assets = [
+        ("PACS / DICOM Imaging Archive", "RSA", 2048),
+        ("EHR / HIS Clinical Database", "AES", 128),
+        ("HL7-FHIR Interoperability API", "ECDSA", 256),
+        ("Telemedicine Video Platform", "ECDH", 256),
+        ("Infusion Pump Firmware Signing", "RSA", 2048),
+        ("Cardiac Implant Programmer", "AES", 128),
+        ("Laboratory Information System", "RSA", 3072),
+        ("e-Prescription & Pharmacy VPN", "DH", 2048),
+        ("Encrypted Backup Archive", "AES", 256),
+        ("Patient Portal & Mobile App", "RSA", 2048),
+        ("Sepsis Early-Warning AI Model", "AIMODEL", 256),
+        ("Radiology AI Triage Model", "AIMODEL", 256),
+        ("Insurance / TPA Claims Gateway", "RSA", 4096),
+        ("Wearable IoMT Telemetry Hub", "AES", 128),
+    ]
+    rng = np.random.default_rng(seed)
+    traffic = np.array([9, 12, 11, 6, 3, 4, 7, 5, 3, 10, 5, 4, 5, 6], dtype=float)
+    traffic /= traffic.sum()
+    qcri_asset = np.array([compute_qcri(a, k, q_budget).QCRI for _, a, k in assets])
+    asset_idx = rng.choice(len(assets), size=n, p=traffic)
+
+    fams = []
+    for _, a, _ in assets:
+        if a in {"RSA", "ECDSA", "ECDH", "DH"}:
+            fams.append("asym")
+        elif a == "AIMODEL":
+            fams.append("model")
+        else:
+            fams.append("sym")
+    fams_arr = np.array(fams)
+
+    prop = 0.15 + 2.2 * qcri_asset + np.where(fams_arr == "model", 0.35, 0.0)
+    p_att = prop[asset_idx]
+    p_att = np.clip(p_att * (0.48 / p_att.mean()), 0.04, 0.94)
+    is_att = rng.random(n) < p_att
+
+    attack_type = np.array(["No_Attack"] * n, dtype=object)
+    for i in np.where(is_att)[0]:
+        f = fams_arr[asset_idx[i]]
+        if f == "asym":
+            attack_type[i] = "Shor" if rng.random() < 0.85 else "Quantum_Adversarial"
+        elif f == "sym":
+            attack_type[i] = "Grover" if rng.random() < 0.85 else "Quantum_Adversarial"
+        else:
+            attack_type[i] = "Quantum_Adversarial" if rng.random() < 0.85 else "Grover"
+
+    stealthy = is_att & (rng.random(n) < 0.14)
+    rows = []
+    for i in range(n):
+        mode = "No_Attack" if (attack_type[i] == "No_Attack" or stealthy[i]) else attack_type[i]
+        qc = int(rng.choice([8, 16, 32, 64, 128], p=[0.35, 0.25, 0.2, 0.12, 0.08]))
+        depth = rng.normal(145, 55)
+        mer = abs(rng.normal(0.018, 0.009))
+        noise = abs(rng.normal(0.03, 0.03))
+        cpu = abs(rng.lognormal(3.4, 0.85))
+        payload = abs(rng.normal(30, 6))
+        g_it, s_cyc = 0.0, 0.0
+        cb = rng.uniform(0.75, 0.98)
+        ca = cb - abs(rng.normal(0.02, 0.03))
+        succ = rng.beta(2, 5)
+        if mode == "Shor":
+            qc = int(rng.choice([32, 64, 128, 256], p=[0.3, 0.35, 0.25, 0.1]))
+            depth = rng.normal(235, 50)
+            s_cyc = float(rng.choice([1000, 5000, 10000, 20000]))
+            cpu *= 1.8
+            succ = rng.beta(3, 3)
+            noise *= 0.85
+        elif mode == "Grover":
+            qc = int(rng.choice([16, 32, 64, 128], p=[0.3, 0.35, 0.25, 0.1]))
+            depth = rng.normal(205, 45)
+            g_it = float(rng.choice([1000, 2838, 100000]))
+            cpu *= 1.4
+            succ = rng.beta(3, 4)
+        elif mode == "Quantum_Adversarial":
+            cb = rng.uniform(0.62, 0.97)
+            ca = cb - abs(rng.normal(0.35, 0.14))
+            depth = rng.normal(185, 55)
+            noise *= 1.55
+            succ = rng.beta(3, 3)
+        rows.append(
+            [
+                qc,
+                max(10.0, depth),
+                min(mer, 0.1),
+                min(noise, 0.25),
+                cpu,
+                payload,
+                g_it,
+                s_cyc,
+                round(cb, 3),
+                round(max(0.0, ca), 3),
+                succ,
+            ]
+        )
+    df = pd.DataFrame(rows, columns=FLOW_FEATURES)
+    df["id"] = [f"HOSP_{i + 1:05d}" for i in range(n)]
+    df["target"] = [assets[idx][0] for idx in asset_idx]
+    df["crypto_algorithm"] = [assets[idx][1] for idx in asset_idx]
+    df["key_bits"] = [assets[idx][2] for idx in asset_idx]
+    df["attack_type"] = attack_type
+    return normalize_dataframe_schema(df, dataset_name="Hospital_IoMT_Telemetry")
+
+
+def generate_nisq_stress_dataset(base_df: pd.DataFrame, seed: int = 99) -> pd.DataFrame:
+    """
+    Generates a High-Noise NISQ & Adversarial Stress Variant of QuSecDyn_QOSL_dataset1.csv
+    (elevated measurement error, circuit noise, and confidence shift) to test robustness.
+    """
+    rng = np.random.default_rng(seed)
+    df = base_df.copy()
+    n = len(df)
+    df["noise_level"] = np.clip(df["noise_level"] * 1.9 + rng.uniform(0.01, 0.05, n), 0.0, 0.35)
+    df["measurement_error_rate"] = np.clip(df["measurement_error_rate"] * 1.7 + rng.uniform(0.005, 0.02, n), 0.0, 0.18)
+    df["gate_depth"] = np.clip(df["gate_depth"] * rng.uniform(1.05, 1.35, n), 10, 800)
+    df["success_prob"] = np.clip(df["success_prob"] * rng.uniform(0.75, 0.95, n), 0.0, 1.0)
+    # 5% borderline label ambiguity under heavy NISQ noise
+    flip = rng.random(n) < 0.05
+    df.loc[flip, "detected_by_QML_AQDI"] = 1 - df.loc[flip, "detected_by_QML_AQDI"]
+    df.loc[flip, "binary_label"] = df.loc[flip, "detected_by_QML_AQDI"]
+    df["attack_label"] = np.where(df["binary_label"] == 1, df["raw_attack_type"], "No_Attack")
+    df.attrs["dataset_name"] = "QuSecDyn_NISQ_HighNoise_Stress"
     return df
 
 
